@@ -2483,38 +2483,51 @@ func (w whatsmeowService) StartInstance(instanceId string) error {
 	return nil
 }
 
+// ConnectOnStartup resumes every paired instance whose session is still stored.
+// It does not rely on the connected flag: a crash or restart that follows a
+// dropped connection leaves that flag false, and the instance would otherwise
+// stay offline until someone reconnects it by hand. Instances whose session
+// WhatsApp revoked (logged out from the phone) have no stored device and are
+// left for an explicit pairing.
 func (w whatsmeowService) ConnectOnStartup(clientName string) {
 	w.loggerWrapper.GetLogger(clientName).LogInfo("Connecting all instances on startup")
 	var instances []*instance_model.Instance
 	var err error
 
 	if clientName != "" {
-		instances, err = w.instanceRepository.GetAllConnectedInstancesByClientName(clientName)
-		if err != nil {
-			w.loggerWrapper.GetLogger(clientName).LogError("[%s] Error getting all connected instances: %s", clientName, err)
-			return
-		}
+		instances, err = w.instanceRepository.GetAllPairedInstancesByClientName(clientName)
 	} else {
-		instances, err = w.instanceRepository.GetAllConnectedInstances()
-		if err != nil {
-			w.loggerWrapper.GetLogger(clientName).LogError("[%s] Error getting all connected instances: %s", clientName, err)
-			return
-		}
+		instances, err = w.instanceRepository.GetAllPairedInstances()
+	}
+	if err != nil {
+		logger.LogError("[%s] Error getting paired instances on startup: %s", clientName, err)
+		return
 	}
 
-	w.loggerWrapper.GetLogger(clientName).LogInfo("[%s] Found %d connected instances", clientName, len(instances))
+	container, err := w.getAuthContainer()
+	if err != nil {
+		logger.LogError("[%s] Error opening the session store on startup: %s", clientName, err)
+		return
+	}
 
 	for _, instance := range instances {
-		// Unpaired instances must wait for an explicit inbox retry.
-		if instance.Jid == "" {
+		jid, ok := utils.ParseJID(instance.Jid)
+		if !ok {
 			continue
 		}
 
-		w.loggerWrapper.GetLogger(clientName).LogInfo("[%s] Starting client for user '%s'", clientName, instance.Id)
-
-		err := w.StartInstance(instance.Id)
+		device, err := container.GetDevice(context.Background(), jid)
 		if err != nil {
-			w.loggerWrapper.GetLogger(clientName).LogError("[%s] Error starting client: %s", clientName, err)
+			logger.LogError("[%s] Error reading the stored session of instance %s: %s", clientName, instance.Id, err)
+			continue
+		}
+		if device == nil {
+			continue
+		}
+
+		logger.LogInfo("[%s] Resuming instance %s on startup", clientName, instance.Id)
+		if err := w.StartInstance(instance.Id); err != nil {
+			logger.LogError("[%s] Error starting instance %s: %s", clientName, instance.Id, err)
 		}
 	}
 }

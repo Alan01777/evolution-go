@@ -26,8 +26,8 @@ type InstanceRepository interface {
 	UpdateQrcode(userId string, qr string) error
 	UpdateProxy(userId string, proxy string) error
 	UpdateJid(userId string, jid string) error
-	GetAllConnectedInstances() ([]*instance_model.Instance, error)
-	GetAllConnectedInstancesByClientName(clientName string) ([]*instance_model.Instance, error)
+	GetAllPairedInstances() ([]*instance_model.Instance, error)
+	GetAllPairedInstancesByClientName(clientName string) ([]*instance_model.Instance, error)
 	GetAll(clientName string) ([]*instance_model.Instance, error)
 	Delete(instanceId string) error
 	GetAdvancedSettings(instanceId string) (*instance_model.AdvancedSettings, error)
@@ -116,9 +116,12 @@ func (i *instanceRepository) UpdateJid(userId string, jid string) error {
 	return i.db.Model(&instance_model.Instance{}).Where("id = ?", userId).Update("jid", jid).Error
 }
 
-func (i *instanceRepository) GetAllConnectedInstances() ([]*instance_model.Instance, error) {
+// GetAllPairedInstances returns the instances that were paired with a phone, whatever
+// their last connection state: a dropped connection marks an instance as disconnected
+// but keeps its session.
+func (i *instanceRepository) GetAllPairedInstances() ([]*instance_model.Instance, error) {
 	var instances []*instance_model.Instance
-	err := i.db.Where("connected = ?", true).Find(&instances).Error
+	err := i.db.Where("jid <> ?", "").Find(&instances).Error
 	if err != nil {
 		return nil, err
 	}
@@ -126,9 +129,9 @@ func (i *instanceRepository) GetAllConnectedInstances() ([]*instance_model.Insta
 	return instances, nil
 }
 
-func (i *instanceRepository) GetAllConnectedInstancesByClientName(clientName string) ([]*instance_model.Instance, error) {
+func (i *instanceRepository) GetAllPairedInstancesByClientName(clientName string) ([]*instance_model.Instance, error) {
 	var instances []*instance_model.Instance
-	err := i.db.Where("connected = ? AND client_name = ?", true, clientName).Find(&instances).Error
+	err := i.db.Where("jid <> ? AND client_name = ?", "", clientName).Find(&instances).Error
 	if err != nil {
 		return nil, err
 	}
