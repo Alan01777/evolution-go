@@ -1,0 +1,83 @@
+# Tests every change and publishes the VozConecta Evolution Go image to Docker Hub.
+#
+#   alan01777/evolution-go:<commit sha>  every publish; chatwoot-vozconecta pins this tag
+#   alan01777/evolution-go:latest        pushes to main only
+#
+# A manual run on another branch publishes only the SHA tag, to try an image before merging.
+# Needs the DOCKER_USERNAME and DOCKER_PASSWORD (Docker Hub access token) repository secrets.
+name: Test and publish Docker image
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    container: golang:1.26.10-alpine
+    steps:
+      - name: Install build dependencies
+        run: apk add --no-cache git build-base libjpeg-turbo-dev libwebp-dev
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Vet
+        run: go vet ./pkg/syncmap/ ./pkg/instance/... ./pkg/whatsmeow/... ./cmd/...
+
+      - name: Test with the race detector
+        run: go test -race ./pkg/syncmap/ ./pkg/instance/... ./pkg/whatsmeow/... ./pkg/message/... ./pkg/logger/...
+
+  publish:
+    name: Publish
+    needs: test
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Read version
+        id: version
+        run: echo "version=$(cat VERSION)-vozconecta.${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - name: Docker meta
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: alan01777/evolution-go
+          tags: |
+            type=sha,format=long,prefix=
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+
+      - name: Build and push
+        id: docker_build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          build-args: |
+            VERSION=${{ steps.version.outputs.version }}
+
+      - name: Image digest
+        run: echo "${{ steps.docker_build.outputs.digest }}"
