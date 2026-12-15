@@ -15,6 +15,7 @@ import (
 	_ "github.com/lib/pq"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+    gormlogger "gorm.io/gorm/logger"
 
 	config_env "github.com/evolution-foundation/evolution-go/pkg/config/env"
 )
@@ -145,7 +146,6 @@ func extractDBNameAndAdminDSN(dsn string) (string, string, error) {
 }
 
 func (c *Config) CreateUsersDB() (*gorm.DB, error) {
-	logger.LogDebug("Connecting to database on: %s", c.postgresUsersDB)
 
 	dbDSN := c.postgresUsersDB
 
@@ -159,7 +159,7 @@ func (c *Config) CreateUsersDB() (*gorm.DB, error) {
 
 	db, err := gorm.Open(
 		postgres.Open(dbDSN),
-		&gorm.Config{},
+		&gorm.Config{Logger: gormlogger.Default.LogMode(gormlogger.Silent)},
 	)
 	if err != nil {
 		return nil, err
@@ -228,6 +228,9 @@ func Load() *Config {
 
 	databaseSaveMessages := os.Getenv(config_env.DATABASE_SAVE_MESSAGES)
 	panicIfEmpty(config_env.DATABASE_SAVE_MESSAGES, databaseSaveMessages)
+	if databaseSaveMessages != "false" {
+		panic("VozConecta provider requires DATABASE_SAVE_MESSAGES=false")
+	}
 
 	globalApiKey := os.Getenv(config_env.GLOBAL_API_KEY)
 	panicIfEmpty(config_env.GLOBAL_API_KEY, globalApiKey)
@@ -239,8 +242,11 @@ func Load() *Config {
 	logType := os.Getenv(config_env.LOGTYPE)
 
 	webhookFiles := os.Getenv(config_env.WEBHOOKFILES)
-	if webhookFiles == "" {
-		webhookFiles = "true"
+	if webhookFiles != "false" {
+		panic("VozConecta provider requires WEBHOOK_FILES=false")
+	}
+	if os.Getenv(config_env.MINIO_ENABLED) == "true" {
+		panic("VozConecta provider requires MINIO_ENABLED=false")
 	}
 
 	connectOnStartup := os.Getenv(config_env.CONNECT_ON_STARTUP)

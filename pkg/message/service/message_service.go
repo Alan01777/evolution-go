@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
@@ -383,15 +382,6 @@ func (m *messageService) DownloadMedia(data *DownloadMediaStruct, instance *inst
 		return nil, "", errors.New("invalid media type")
 	}
 
-	userDirectory := fmt.Sprintf(`files/user_%s`, instance.Id)
-	_, err = os.Stat(userDirectory)
-	if os.IsNotExist(err) {
-		errDir := os.MkdirAll(userDirectory, 0751)
-		if errDir != nil {
-			m.loggerWrapper.GetLogger(instance.Id).LogError("[%s] Could not create user directory (%s)", instance.Id, userDirectory)
-			return nil, "", errDir
-		}
-	}
 
 	if img != nil {
 		mediaData, err = client.Download(context.Background(), img)

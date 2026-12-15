@@ -92,23 +92,21 @@ func newLogger(instanceId string, config *config.Config) *Logger {
 }
 
 func (l *Logger) LogInfo(format string, args ...interface{}) {
-	l.log("INFO", format, args...)
-	logger.LogInfo(format, args...)
+	// Provider logs must never retain contact, message, QR or credential data.
 }
 
 func (l *Logger) LogError(format string, args ...interface{}) {
-	l.log("ERROR", format, args...)
-	logger.LogError(format, args...)
+	// Provider logs must never retain contact, message, QR or credential data.
+	logger.LogError("Evolution Go instance operation error")
 }
 
 func (l *Logger) LogWarn(format string, args ...interface{}) {
-	l.log("WARN", format, args...)
-	logger.LogWarn(format, args...)
+	// Provider logs must never retain contact, message, QR or credential data.
+	logger.LogWarn("Evolution Go instance operation warn")
 }
 
 func (l *Logger) LogDebug(format string, args ...interface{}) {
-	l.log("DEBUG", format, args...)
-	logger.LogDebug(format, args...)
+	// Provider logs must never retain contact, message, QR or credential data.
 }
 
 func (l *Logger) log(level string, format string, args ...interface{}) {

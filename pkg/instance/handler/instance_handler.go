@@ -370,6 +370,10 @@ func (i *instanceHandler) Info(ctx *gin.Context) {
 
 	instance, err := i.instanceService.Info(instanceId)
 	if err != nil {
+		if err.Error() == "record not found" {
+			ctx.JSON(http.StatusNotFound, gin.H{"error": "instance not found"})
+			return
+		}
 		ctx.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
 		return
 	}

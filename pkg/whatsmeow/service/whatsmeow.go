@@ -178,10 +178,7 @@ func (w whatsmeowService) ReconnectClient(instanceId string) error {
 		w.loggerWrapper.GetLogger(instanceId).LogInfo("[%s] Disconnecting existing client", instanceId)
 
 		// Desconectar o cliente WebSocket
-		if client.IsConnected() {
-			client.Disconnect()
-			w.loggerWrapper.GetLogger(instanceId).LogInfo("[%s] WebSocket disconnected", instanceId)
-		}
+		client.Disconnect()
 
 		// Remover event handler se existir
 		if mycli, ok := w.myClientPointer[instanceId]; ok {
@@ -227,6 +224,10 @@ func (w whatsmeowService) ReconnectClient(instanceId string) error {
 	err = w.instanceRepository.UpdateConnected(instanceId, false, "Reconnecting")
 	if err != nil {
 		w.loggerWrapper.GetLogger(instanceId).LogWarn("[%s] Failed to update disconnect status: %v", instanceId, err)
+	}
+
+	if err := w.instanceRepository.UpdateQrcode(instanceId, ""); err != nil {
+		return err
 	}
 
 	// Passo 4: Aguardar um pouco para garantir limpeza completa
@@ -413,7 +414,7 @@ func (w whatsmeowService) StartClient(cd *ClientData) {
 	}
 
 	store.DeviceProps.Os = &cd.Instance.OsName
-	store.DeviceProps.RequireFullSync = proto.Bool(true)
+	store.DeviceProps.RequireFullSync = proto.Bool(false)
 
 	if w.config.WhatsappVersionMajor != 0 && w.config.WhatsappVersionMinor != 0 && w.config.WhatsappVersionPatch != 0 {
 		w.loggerWrapper.GetLogger(cd.Instance.Id).LogInfo("[%s] Setting whatsapp version to %d.%d.%d", cd.Instance.Id, w.config.WhatsappVersionMajor, w.config.WhatsappVersionMinor, w.config.WhatsappVersionPatch)
@@ -443,14 +444,12 @@ func (w whatsmeowService) StartClient(cd *ClientData) {
 		}
 	}
 
-	// 🔒 FIX: Sempre criar logger, mesmo que WaDebug esteja vazio
-	// Usar "INFO" como nível mínimo para garantir que logs importantes apareçam
-	minLevel := w.config.WaDebug
-	if minLevel == "" {
-		minLevel = "INFO" // Nível mínimo para garantir que logs INFO apareçam
-	}
-	clientLog := waLog.Stdout("Client", minLevel, true)
+	clientLog := waLog.Noop
+
+	// VozConecta owns all contact, chat and message data. Keep only protocol state.
+	configureProviderStores(deviceStore)
 	client := whatsmeow.NewClient(deviceStore, clientLog)
+	client.ManualHistorySyncDownload = true
 
 	w.clientPointer[cd.Instance.Id] = client
 
@@ -664,9 +663,11 @@ func (w whatsmeowService) StartClient(cd *ClientData) {
 				go mycli.service.SendToGlobalQueues(postMap["event"].(string), values, mycli.userID)
 			}
 
-			// restart client
-			w.loggerWrapper.GetLogger(cd.Instance.Id).LogInfo("[%s] Restarting client", cd.Instance.Id)
-			w.StartClient(cd)
+			// Resume paired sessions only. An unpaired QR timeout requires an explicit retry.
+			if client.Store.ID != nil {
+				w.loggerWrapper.GetLogger(cd.Instance.Id).LogInfo("[%s] Restarting client", cd.Instance.Id)
+				w.StartClient(cd)
+			}
 			return
 		default:
 			time.Sleep(1000 * time.Millisecond)
@@ -741,6 +742,10 @@ func processPresenceUpdates(mycli *MyClient) {
 // the rotation/self-timer are new. Runs in its own goroutine so it never blocks
 // the whatsmeow event dispatch.
 func (mycli *MyClient) handleQRCodes(codes []string) {
+	// One QR lives for sixty seconds; another attempt requires an explicit reconnect.
+	if len(codes) > 1 {
+		codes = codes[:1]
+	}
 	go func() {
 		instanceID := mycli.userID
 		for i, code := range codes {
@@ -749,7 +754,7 @@ func (mycli *MyClient) handleQRCodes(codes []string) {
 			// nil throughout a passkey ceremony (it is only set at PairSuccess),
 			// so we must also consult the ceremony store, otherwise a ceremony
 			// that outlasts QR rotation would have its socket/client torn down.
-			if mycli.WAClient == nil || mycli.WAClient.Store.ID != nil {
+			if !mycli.ownsQRSession() || mycli.WAClient.Store.ID != nil {
 				return
 			}
 			if mycli.passkeyCeremony != nil && mycli.passkeyCeremony.HasActiveByInstance(instanceID) {
@@ -783,9 +788,6 @@ func (mycli *MyClient) handleQRCodes(codes []string) {
 				return
 			}
 
-			if mycli.config.LogType != "json" {
-				fmt.Println("QR code:\n", code)
-			}
 
 			image, _ := qrcode.Encode(code, qrcode.Medium, 256)
 			base64qrcode := "data:image/png;base64," + base64.StdEncoding.EncodeToString(image)
@@ -828,7 +830,7 @@ func (mycli *MyClient) handleQRCodes(codes []string) {
 		// Ran out of codes without a PairSuccess. Treat as QR timeout (mirrors
 		// GetQRChannel's "timeout") — UNLESS a passkey ceremony is in flight, in
 		// which case the socket must stay alive for the ceremony to complete.
-		if mycli.WAClient != nil && mycli.WAClient.Store.ID == nil {
+		if mycli.ownsQRSession() && mycli.WAClient.Store.ID == nil {
 			if mycli.passkeyCeremony != nil && mycli.passkeyCeremony.HasActiveByInstance(instanceID) {
 				mycli.loggerWrapper.GetLogger(instanceID).LogInfo("[%s] QR codes exhausted but passkey ceremony active — keeping socket alive", instanceID)
 				return
@@ -1328,7 +1330,7 @@ func (mycli *MyClient) myEventHandler(rawEvt interface{}) {
 				}
 
 				// NOVO: Salvar voto no banco de dados de forma NÃO-INVASIVA
-				if mycli.pollService != nil {
+				if mycli.pollService != nil && mycli.config.DatabaseSaveMessages {
 					go func() {
 						defer func() {
 							if r := recover(); r != nil {
@@ -2041,7 +2043,10 @@ func (mycli *MyClient) myEventHandler(rawEvt interface{}) {
 			PredefinedId: fmt.Sprintf("%d", evt.Action.PredefinedID),
 		}
 
-		err := mycli.labelRepository.UpsertLabel(label)
+		var err error
+		if mycli.config.DatabaseSaveMessages {
+			err = mycli.labelRepository.UpsertLabel(label)
+		}
 		if err != nil {
 			mycli.loggerWrapper.GetLogger(mycli.userID).LogError("[%s] Failed to upsert label: %v", mycli.userID, err)
 		}
@@ -2297,7 +2302,7 @@ func (w *whatsmeowService) CallWebhook(instance *instance_model.Instance, queueN
 			w.loggerWrapper.GetLogger(instance.Id).LogInfo("[%s] Event received of type %s", instance.Id, eventType)
 			w.sendToQueueOrWebhook(instance, queueName, jsonData)
 		}
-	case "QRCode", "QRTimeout", "QRSuccess":
+	case "QRCode", "QRTimeout", "QRSuccess", "PasskeyRequest", "PasskeyConfirmation", "PasskeyError":
 		if contains(subscriptions, "QRCODE") {
 			w.loggerWrapper.GetLogger(instance.Id).LogInfo("[%s] Event received of type %s", instance.Id, eventType)
 			w.sendToQueueOrWebhook(instance, queueName, jsonData)
@@ -2471,6 +2476,11 @@ func (w whatsmeowService) ConnectOnStartup(clientName string) {
 	w.loggerWrapper.GetLogger(clientName).LogInfo("[%s] Found %d connected instances", clientName, len(instances))
 
 	for _, instance := range instances {
+		// Unpaired instances must wait for an explicit inbox retry.
+		if instance.Jid == "" {
+			continue
+		}
+
 		w.loggerWrapper.GetLogger(clientName).LogInfo("[%s] Starting client for user '%s'", clientName, instance.Id)
 
 		err := w.StartInstance(instance.Id)
@@ -2932,4 +2942,32 @@ func cleanSenderID(senderID string) string {
 		}
 	}
 	return senderID
+}
+
+// configureProviderStores keeps only the authentication/protocol stores from SQL.
+func configureProviderStores(device *store.Device) {
+    device.Contacts = &store.NoopStore{}
+    device.ChatSettings = &store.NoopStore{}
+    device.EventBuffer = &store.NoopStore{}
+    if _, wrapped := device.Container.(*providerDeviceContainer); !wrapped {
+        device.Container = &providerDeviceContainer{DeviceContainer: device.Container}
+    }
+}
+
+// SQLStore initializes every store when a newly paired device is first saved.
+// Reapply provider-only stores after that initialization and every subsequent save.
+type providerDeviceContainer struct {
+    store.DeviceContainer
+}
+
+func (container *providerDeviceContainer) PutDevice(ctx context.Context, device *store.Device) error {
+    err := container.DeviceContainer.PutDevice(ctx, device)
+    configureProviderStores(device)
+    return err
+}
+
+// A disconnected QR owner must still clear its code, but must never tear down a replacement client.
+func (mycli *MyClient) ownsQRSession() bool {
+	current := mycli.clientPointer[mycli.userID]
+	return mycli.WAClient != nil && (current == nil || current == mycli.WAClient)
 }
