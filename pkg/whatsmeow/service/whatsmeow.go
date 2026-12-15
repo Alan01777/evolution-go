@@ -42,6 +42,7 @@ import (
 	label_model "github.com/evolution-foundation/evolution-go/pkg/label/model"
 	label_repository "github.com/evolution-foundation/evolution-go/pkg/label/repository"
 	logger_wrapper "github.com/evolution-foundation/evolution-go/pkg/logger"
+	"github.com/gomessguii/logger"
 	message_model "github.com/evolution-foundation/evolution-go/pkg/message/model"
 	message_repository "github.com/evolution-foundation/evolution-go/pkg/message/repository"
 	"github.com/evolution-foundation/evolution-go/pkg/passkey/ceremony"
@@ -55,6 +56,7 @@ type WhatsmeowService interface {
 	ConnectOnStartup(clientName string)
 	StartInstance(instanceId string) error
 	ReconnectClient(instanceId string) error
+	ReconnectAfterDisconnect(instanceId string)
 	ClearInstanceCache(instanceId string, token string) error
 	CallWebhook(instance *instance_model.Instance, queueName string, jsonData []byte)
 	SendToGlobalQueues(event string, jsonData []byte, userId string)
@@ -97,6 +99,7 @@ type whatsmeowService struct {
 	natsProducer       producer_interfaces.Producer
 	loggerWrapper      *logger_wrapper.LoggerManager
 	passkeyCeremony    *ceremony.Store
+	reconnects         *reconnectBackoff
 }
 
 type MyClient struct {
@@ -169,6 +172,30 @@ type ProxyConfig struct {
 	Password string `json:"password"`
 	Port     string `json:"port"`
 	Username string `json:"username"`
+}
+
+// ReconnectAfterDisconnect restarts an instance whose connection the server
+// closed, waiting longer after each drop that follows a recent reconnect.
+func (w whatsmeowService) ReconnectAfterDisconnect(instanceId string) {
+	delay, attempt, ok := w.reconnects.schedule(instanceId, time.Now())
+	if !ok {
+		return
+	}
+
+	// Instance loggers redact every message, so this operational line (no contact
+	// or message data) goes to the process log where operators can see it.
+	logger.LogWarn("[%s] Connection closed by the server, reconnecting in %s (attempt %d)", instanceId, delay, attempt)
+	time.Sleep(delay)
+	w.reconnects.done(instanceId)
+
+	// Someone reconnected the instance by hand while we waited.
+	if client := w.clientPointer.Get(instanceId); client != nil && client.IsConnected() {
+		return
+	}
+
+	if err := w.ReconnectClient(instanceId); err != nil {
+		w.loggerWrapper.GetLogger(instanceId).LogError("[%s] Failed to restart instance: %v", instanceId, err)
+	}
 }
 
 func (w whatsmeowService) ReconnectClient(instanceId string) error {
@@ -2031,13 +2058,7 @@ func (mycli *MyClient) myEventHandler(rawEvt interface{}) {
 			mycli.loggerWrapper.GetLogger(mycli.userID).LogError("[%s] Error updating instance: %s", mycli.Instance.Id, err)
 		}
 
-		// Trigger instance restart via websocket-capable service (non-blocking)
-		go func(instanceID string) {
-			mycli.loggerWrapper.GetLogger(instanceID).LogInfo("[%s] Disconnected detected, restarting instance", instanceID)
-			if err := mycli.service.ReconnectClient(instanceID); err != nil {
-				mycli.loggerWrapper.GetLogger(instanceID).LogError("[%s] Failed to restart instance: %v", instanceID, err)
-			}
-		}(mycli.userID)
+		go mycli.service.ReconnectAfterDisconnect(mycli.userID)
 	case *events.LabelEdit:
 		doWebhook = true
 		postMap["event"] = "LabelEdit"
@@ -2889,6 +2910,7 @@ func NewWhatsmeowService(
 		natsProducer:       natsProducer,
 		loggerWrapper:      loggerWrapper,
 		passkeyCeremony:    ceremony.NewStore(),
+		reconnects:         newReconnectBackoff(),
 	}
 }
 
