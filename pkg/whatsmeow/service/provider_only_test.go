@@ -5,21 +5,28 @@ import (
     "testing"
     "time"
 
+    "github.com/evolution-foundation/evolution-go/pkg/syncmap"
     "go.mau.fi/whatsmeow"
     "go.mau.fi/whatsmeow/store"
     "go.mau.fi/whatsmeow/types"
 )
 
+func clientsWith(instanceId string, client *whatsmeow.Client) *syncmap.Map[*whatsmeow.Client] {
+    clients := syncmap.New[*whatsmeow.Client]()
+    clients.Set(instanceId, client)
+    return clients
+}
+
 func TestExpiredDisconnectedQROwnerCanStillClearItsCode(t *testing.T) {
     client := &whatsmeow.Client{}
-    owner := &MyClient{userID: "attempt", WAClient: client, clientPointer: map[string]*whatsmeow.Client{"attempt": client}}
+    owner := &MyClient{userID: "attempt", WAClient: client, clientPointer: clientsWith("attempt", client)}
     if client.IsConnected() {
         t.Fatal("test client unexpectedly connected")
     }
     if !owner.ownsQRSession() {
         t.Fatal("disconnected owner cannot clean up its expired QR")
     }
-    delete(owner.clientPointer, "attempt")
+    owner.clientPointer.Delete("attempt")
     if !owner.ownsQRSession() {
         t.Fatal("removed owner cannot clear its remaining QR")
     }
@@ -28,7 +35,7 @@ func TestExpiredDisconnectedQROwnerCanStillClearItsCode(t *testing.T) {
 func TestOldQROwnerCannotStopANewAttempt(t *testing.T) {
     oldClient := &whatsmeow.Client{}
     newClient := &whatsmeow.Client{}
-    owner := &MyClient{userID: "attempt", WAClient: oldClient, clientPointer: map[string]*whatsmeow.Client{"attempt": newClient}}
+    owner := &MyClient{userID: "attempt", WAClient: oldClient, clientPointer: clientsWith("attempt", newClient)}
     if owner.ownsQRSession() {
         t.Fatal("old QR owner could clear or stop the replacement attempt")
     }

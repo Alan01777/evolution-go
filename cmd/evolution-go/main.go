@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/evolution-foundation/evolution-go/pkg/syncmap"
 	"context"
 	"database/sql"
 	"flag"
@@ -82,8 +83,8 @@ func init() {
 }
 
 func setupRouter(db *gorm.DB, authDB *sql.DB, sqliteDB *sql.DB, config *config.Config, conn *amqp.Connection, exPath string) *gin.Engine {
-	killChannel := make(map[string](chan bool))
-	clientPointer := make(map[string]*whatsmeow.Client)
+	killChannel := syncmap.New[chan bool]()
+	clientPointer := syncmap.New[*whatsmeow.Client]()
 
 	loggerWrapper := logger_wrapper.NewLoggerManager(config)
 
